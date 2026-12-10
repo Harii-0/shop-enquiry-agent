@@ -14,6 +14,9 @@ DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "data" / "shop.db"
 # Model used when SHOP_AGENT_LLM=anthropic. Change it in .env to try another model.
 MODEL = os.getenv("ANTHROPIC_MODEL", "claude-haiku-5-5")
 
+# Model used when SHOP_AGENT_LLM=gemini (needs GEMINI_API_KEY; free tier works).
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+
 # Input and loop limits (cheap protection against abuse and runaway cost).
 MAX_MESSAGE_CHARS = 500
 MAX_AGENT_STEPS = 5

@@ -2,6 +2,7 @@
 
 Examples:
   python evals/run_evals.py --llm anthropic --repeats 5     # real model (costs API credits)
+  python evals/run_evals.py --llm gemini --repeats 2        # Gemini (free tier, rate limited)
   python evals/run_evals.py --llm offline --repeats 2       # plumbing check only, results are meaningless
 
 Why repeats: a model can pass a case once and fail it the next time. The pass rate
@@ -23,7 +24,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 
 from app.agent import run_agent  # noqa: E402
 from app.db import connect, get_business  # noqa: E402
-from app.llm import AnthropicLLM, OfflineDemoLLM  # noqa: E402
+from app.llm import make_llm  # noqa: E402
 from app.seed import seed  # noqa: E402
 from app.tools import ShopTools  # noqa: E402
 
@@ -78,12 +79,12 @@ def draw_chart(summary: dict, path: Path, title: str) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--llm", choices=["anthropic", "offline"], default="anthropic")
+    ap.add_argument("--llm", choices=["anthropic", "gemini", "offline"], default="anthropic")
     ap.add_argument("--repeats", type=int, default=3)
     ap.add_argument("--out", default=str(OUT_DIR))
     args = ap.parse_args()
 
-    llm = AnthropicLLM() if args.llm == "anthropic" else OfflineDemoLLM()
+    llm = make_llm(args.llm)
     conn = connect(":memory:")
     seed(conn)
     cases = json.loads(CASES_FILE.read_text(encoding="utf-8"))

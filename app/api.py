@@ -13,7 +13,7 @@ from pydantic import BaseModel, StringConstraints
 from .agent import run_agent
 from .config import MAX_MESSAGE_CHARS
 from .db import business_for_api_key, connect, log_chat
-from .llm import AnthropicLLM, OfflineDemoLLM
+from .llm import make_llm
 from .tools import ShopTools
 
 logger = logging.getLogger("shop_agent")
@@ -38,13 +38,11 @@ def get_conn():
 
 
 def get_llm():
-    if os.getenv("SHOP_AGENT_LLM", "anthropic") == "offline":
-        return OfflineDemoLLM()
     try:
-        return AnthropicLLM()
+        return make_llm()
     except Exception:
-        logger.exception("Could not create the Anthropic client")
-        raise HTTPException(503, "The assistant is not configured. Set ANTHROPIC_API_KEY, or SHOP_AGENT_LLM=offline.")
+        logger.exception("Could not create the LLM client")
+        raise HTTPException(503, "The assistant is not configured. Set SHOP_AGENT_LLM and its API key (ANTHROPIC_API_KEY or GEMINI_API_KEY), or SHOP_AGENT_LLM=offline.")
 
 
 def authenticated_business(x_api_key: str | None = Header(default=None), conn=Depends(get_conn)):

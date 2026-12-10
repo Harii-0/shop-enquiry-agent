@@ -38,3 +38,5 @@ Target shop types, all served by one codebase:
 - My Claude Pro usage limit is shared with chat, so keep sessions short and focused. Prefer a small model (Sonnet) for routine coding.
 - Do not claim results, users or pilots that did not happen.
 - Push to GitHub: https://github.com/Harii-0/shop-enquiry-agent (public). I sign in to GitHub myself.
+
+Also read docs/phases.pdf (local only, not in git) for the full phase plan. If it conflicts with this file, ask me.
