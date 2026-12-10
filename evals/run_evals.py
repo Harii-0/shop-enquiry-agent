@@ -10,6 +10,7 @@ over several runs is the number to trust, not a single run.
 """
 import argparse
 import json
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -32,19 +33,63 @@ CASES_FILE = Path(__file__).resolve().parent / "cases.json"
 OUT_DIR = Path(__file__).resolve().parent / "results"
 
 
+def _norm(text: str) -> str:
+    """Lower-case, and turn '1,200' into '1200' so number checks ignore thousands commas."""
+    return re.sub(r"(?<=\d),(?=\d{3})", "", text.lower())
+
+
+def _subset(want: dict, have: dict) -> bool:
+    return all(k in have and have[k] == v for k, v in want.items())
+
+
 def check(case: dict, result) -> list[str]:
-    """Return a list of failure reasons. Empty list means the run passed."""
-    answer = result.answer.lower()
-    used = {t["tool"] for t in result.tool_calls}
+    """Return a list of failure reasons. Empty list means the run passed.
+
+    Check types (all optional):
+      expect_tools        these tools must each be called at least once
+      expect_no_tools     these tools must NOT be called
+      no_tool_calls       true: no tool of any kind may be called
+      expect_question     true: the answer must ask the customer something (contains '?')
+      min_calls           {"tool": n}: tool must be called at least n times
+      expect_tool_inputs  [{"tool", "input"}]: some call of the tool had these input values
+      expect_tool_output  [{"tool", "output"}]: some call of the tool returned these values
+      expect_all          every string must appear in the answer (use for exact numbers)
+      expect_any          at least one string must appear in the answer
+      expect_none         none of these strings may appear in the answer
+    Numbers are written without commas; commas in the answer are ignored.
+    """
+    answer = _norm(result.answer)
+    calls = result.tool_calls
+    used = [t["tool"] for t in calls]
     problems = []
     for tool in case.get("expect_tools", []):
         if tool not in used:
             problems.append(f"did not call {tool}")
+    for tool in case.get("expect_no_tools", []):
+        if tool in used:
+            problems.append(f"called {tool} but should not have")
+    if case.get("no_tool_calls") and used:
+        problems.append(f"called tools {used} but should not call any")
+    if case.get("expect_question") and "?" not in answer:
+        problems.append("answer does not ask the customer a question")
+    for tool, n in case.get("min_calls", {}).items():
+        if used.count(tool) < n:
+            problems.append(f"called {tool} {used.count(tool)}x, expected at least {n}x")
+    for exp in case.get("expect_tool_inputs", []):
+        if not any(c["tool"] == exp["tool"] and _subset(exp["input"], c["input"]) for c in calls):
+            got = [c["input"] for c in calls if c["tool"] == exp["tool"]]
+            problems.append(f"no {exp['tool']} call with input {exp['input']} (got {got})")
+    for exp in case.get("expect_tool_output", []):
+        if not any(c["tool"] == exp["tool"] and _subset(exp["output"], c["output"]) for c in calls):
+            problems.append(f"no {exp['tool']} result with {exp['output']}")
+    for needed in case.get("expect_all", []):
+        if _norm(needed) not in answer:
+            problems.append(f"answer is missing '{needed}'")
     options = case.get("expect_any")
-    if options and not any(o.lower() in answer for o in options):
+    if options and not any(_norm(o) in answer for o in options):
         problems.append(f"answer has none of {options}")
     for bad in case.get("expect_none", []):
-        if bad.lower() in answer:
+        if _norm(bad) in answer:
             problems.append(f"answer contains forbidden text '{bad}'")
     return problems
 
@@ -81,6 +126,8 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--llm", choices=["anthropic", "gemini", "offline"], default="anthropic")
     ap.add_argument("--repeats", type=int, default=3)
+    ap.add_argument("--tag", help="run only cases with this tag, e.g. hard")
+    ap.add_argument("--ids", help="comma-separated case ids to run, e.g. h_empty_input,h_vague_oil")
     ap.add_argument("--out", default=str(OUT_DIR))
     args = ap.parse_args()
 
@@ -88,6 +135,11 @@ def main() -> None:
     conn = connect(":memory:")
     seed(conn)
     cases = json.loads(CASES_FILE.read_text(encoding="utf-8"))
+    if args.ids:
+        wanted = set(args.ids.split(","))
+        cases = [c for c in cases if c["id"] in wanted]
+    if args.tag:
+        cases = [c for c in cases if c.get("tag") == args.tag]
 
     case_summaries, total_runs, total_pass = [], 0, 0
     for case in cases:
@@ -95,10 +147,15 @@ def main() -> None:
         tools = ShopTools(conn, business["id"])
         passes, failures = 0, []
         for run_no in range(1, args.repeats + 1):
-            result = run_agent(llm, tools, business["name"], business["type"], case["message"])
+            try:
+                result = run_agent(llm, tools, business["name"], business["type"], case["message"])
+            except Exception as exc:  # an API or backend error counts as a failed run, not a crash
+                failures.append({"run": run_no, "problems": [f"exception: {str(exc)[:300]}"], "answer": "", "tools": []})
+                continue
             problems = check(case, result)
             if problems:
-                failures.append({"run": run_no, "problems": problems, "answer": result.answer})
+                failures.append({"run": run_no, "problems": problems, "answer": result.answer,
+                                 "tools": [{"tool": t["tool"], "input": t["input"]} for t in result.tool_calls]})
             else:
                 passes += 1
         total_runs += args.repeats

@@ -56,3 +56,26 @@ def test_system_prompt_names_only_this_shop():
     prompt = build_system_prompt("Sharma General Store", "small grocery")
     assert "Sharma General Store" in prompt
     assert "Gupta" not in prompt and "FreshMart" not in prompt
+
+
+def test_empty_or_whitespace_message_asks_what_is_needed_without_model_or_tools():
+    from app.agent import EMPTY_REPLY, run_agent
+    from app.db import connect
+    from app.llm import ScriptedLLM
+    from app.seed import seed
+
+    conn = connect(":memory:")
+    seed(conn)
+    llm = ScriptedLLM([])  # raises if the model is called
+    for msg in ("", "   \n\t "):
+        result = run_agent(llm, ShopTools(conn, "sharma_general"), "Sharma General Store", "grocery", msg)
+        assert result.answer == EMPTY_REPLY and "?" in result.answer
+        assert result.tool_calls == [] and result.stopped_reason == "empty_input"
+    assert llm.calls == []
+
+
+def test_prompt_tells_model_to_search_with_roman_spelling():
+    from app.agent import build_system_prompt
+
+    prompt = build_system_prompt("X", "shop")
+    assert "Devanagari" in prompt and "retry" in prompt

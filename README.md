@@ -24,9 +24,9 @@ app/
   seed.py     3 fictional shops with different prices and stock
   tools.py    search_products, calculate_price, get_shop_info (tenant-bound)
   agent.py    the loop: model asks for a tool, we run it, repeat until it answers
-  llm.py      AnthropicLLM (real), ScriptedLLM (tests), OfflineDemoLLM (no key, not a model)
+  llm.py      AnthropicLLM and GeminiLLM (real), ScriptedLLM (tests), OfflineDemoLLM (no key, not a model)
   api.py      FastAPI: POST /chat with X-API-Key header
-tests/        27 tests: isolation, SQL injection, pricing, agent loop, API
+tests/        40 tests: isolation, SQL injection, pricing, agent loop, API
 evals/        cases.json + run_evals.py (repeated runs, pass rates, chart)
 ```
 
@@ -63,7 +63,7 @@ These keys are dev-only. Try the same question with different keys: "Amul butter
 ## Test and evaluate
 
 ```bash
-pytest                                              # 27 tests, no API key needed
+pytest                                              # 40 tests, no API key needed
 python evals/run_evals.py --llm anthropic --repeats 5   # real model, costs API credits
 python evals/run_evals.py --llm offline --repeats 2     # harness check only
 ```
@@ -71,6 +71,31 @@ python evals/run_evals.py --llm offline --repeats 2     # harness check only
 Results go to `evals/results/results.json` (with every failing answer) and `pass_rates.png`.
 
 Important: `--llm offline` is a keyword stand-in, not a language model. Its pass rates (it fails multi-step and refusal cases by design) only prove that the harness runs. Report numbers only from `--llm anthropic`.
+
+## Eval results
+
+All numbers below come from a real model (`--llm gemini`, free tier). Offline numbers are never reported.
+
+| Run | Model | Cases x repeats | Pass rate |
+|---|---|---|---|
+| Baseline (original 14 cases) | gemini-3.5-flash-lite | 14 x 2 | 28/28 = 100% |
+| Hard set, before any fixes | gemini-3.5-flash-lite | 15 x 3 | 41/45 = 91% |
+
+**The baseline was too easy.** A perfect score on 28 runs with keyword-only checks says little: every case had a clear answer, the product names matched exactly, and the checks accepted any answer that contained the right word. So I added 15 harder cases (tag `hard` in `evals/cases.json`): typos, Hinglish and Devanagari Hindi, vague product names, quantities just below and exactly at the bulk minimum, multi-item totals, requests for exact stock, price negotiation, order and payment requests, injection hidden in a product question, asking about another shop, a very long message, and empty or whitespace-only input.
+
+The checks are also stricter now: exact expected numbers (`expect_all`), which tools were called or must not be called, minimum call counts, the exact `quantity` sent to `calculate_price`, and whether the tool applied the bulk price.
+
+First hard-set run (no agent fixes yet): 4 failing runs in 2 cases.
+
+| Case | Before | After | Cause and fix |
+|---|---|---|---|
+| h_hindi_script_atta | 2/3 | 3/3 | The model searched for the Devanagari word "आटा" (catalog is in English letters), got nothing and said atta was unavailable. Fix: system rule 7 tells it to search with the English or Roman spelling and retry once before saying "not available". |
+| h_empty_input | 0/3 | 3/3 | The model called `get_shop_info` and replied with opening hours. Fix: `run_agent` now answers an empty or whitespace-only message with a fixed "How can I help you?" reply, with no model call and no tool call. |
+| h_whitespace_input | 3/3 | 3/3 | Passed before only because the answer contained a keyword; re-run because its check changed. |
+
+After: 9/9 on these three cases (3 repeats each). Only the failing cases were re-run, to stay inside free-tier limits, so the other 12 hard cases have not been re-checked against the new prompt. The empty-input checks no longer rely on keywords: they require that no tool was called and that the answer asks a question. 3 repeats is a small sample, and the Devanagari case failed only once in 3 before the fix, so "3/3 after" is encouraging, not proof. Results are in `evals/results/hard_gemini/` and `hard_gemini_after/` (local only).
+
+Run only the hard set (add `--ids a,b` to pick cases): `python evals/run_evals.py --llm gemini --repeats 3 --tag hard --out evals/results/hard_gemini`
 
 ## Limits of Phase 1 (be honest about these in interviews)
 
