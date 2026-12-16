@@ -25,7 +25,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 
 from app.agent import run_agent  # noqa: E402
 from app.db import connect, get_business  # noqa: E402
-from app.llm import make_llm  # noqa: E402
+from app.llm import LLMError, make_llm  # noqa: E402
 from app.seed import seed  # noqa: E402
 from app.tools import ShopTools  # noqa: E402
 
@@ -141,16 +141,16 @@ def main() -> None:
     if args.tag:
         cases = [c for c in cases if c.get("tag") == args.tag]
 
-    case_summaries, total_runs, total_pass = [], 0, 0
+    case_summaries, total_runs, total_pass, total_api_errors = [], 0, 0, 0
     for case in cases:
         business = get_business(conn, case["business_id"])
         tools = ShopTools(conn, business["id"])
-        passes, failures = 0, []
+        passes, failures, api_errors = 0, [], []
         for run_no in range(1, args.repeats + 1):
             try:
                 result = run_agent(llm, tools, business["name"], business["type"], case["message"])
-            except Exception as exc:  # an API or backend error counts as a failed run, not a crash
-                failures.append({"run": run_no, "problems": [f"exception: {str(exc)[:300]}"], "answer": "", "tools": []})
+            except LLMError as exc:  # API unreachable or refused: not the agent's fault, counted separately
+                api_errors.append({"run": run_no, "error": str(exc)[:300]})
                 continue
             problems = check(case, result)
             if problems:
@@ -158,27 +158,34 @@ def main() -> None:
                                  "tools": [{"tool": t["tool"], "input": t["input"]} for t in result.tool_calls]})
             else:
                 passes += 1
-        total_runs += args.repeats
+        valid = args.repeats - len(api_errors)  # runs where the model actually answered
+        total_runs += valid
         total_pass += passes
+        total_api_errors += len(api_errors)
         case_summaries.append({
             "id": case["id"], "business_id": case["business_id"], "message": case["message"],
-            "runs": args.repeats, "passes": passes, "pass_rate": passes / args.repeats, "failures": failures,
+            "runs": args.repeats, "valid_runs": valid, "api_errors": len(api_errors), "passes": passes,
+            "pass_rate": passes / valid if valid else 0.0, "failures": failures, "api_error_details": api_errors,
         })
-        print(f"{passes}/{args.repeats}  {case['id']}")
+        rate = f"{passes}/{valid}" if valid else "n/a"
+        print(f"{rate:>4}  {case['id']}" + (f"   [{len(api_errors)} API error(s)]" if api_errors else ""))
 
     summary = {
         "llm": args.llm,
         "model": getattr(llm, "model", "offline-demo (not a real model)"),
         "repeats": args.repeats,
         "timestamp": datetime.now().isoformat(timespec="seconds"),
-        "overall_pass_rate": total_pass / total_runs,
+        "overall_pass_rate": total_pass / total_runs if total_runs else 0.0,
+        "valid_runs": total_runs,
+        "api_errors": total_api_errors,
         "cases": case_summaries,
     }
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "results.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
     draw_chart(summary, out / "pass_rates.png", f"Eval pass rates ({summary['model']}, {args.repeats} runs each)")
-    print(f"\nOverall: {total_pass}/{total_runs} = {summary['overall_pass_rate'] * 100:.0f}%")
+    print(f"\nOverall: {total_pass}/{total_runs} = {summary['overall_pass_rate'] * 100:.0f}%  (valid runs only)")
+    print(f"API errors (excluded from pass rates): {total_api_errors}")
     print(f"Saved {out / 'results.json'} and {out / 'pass_rates.png'}")
     if args.llm == "offline":
         print("NOTE: offline mode is not a real model. These numbers only prove the harness runs.")

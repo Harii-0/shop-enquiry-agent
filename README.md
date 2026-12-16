@@ -26,7 +26,7 @@ app/
   agent.py    the loop: model asks for a tool, we run it, repeat until it answers
   llm.py      AnthropicLLM and GeminiLLM (real), ScriptedLLM (tests), OfflineDemoLLM (no key, not a model)
   api.py      FastAPI: POST /chat with X-API-Key header
-tests/        40 tests: isolation, SQL injection, pricing, agent loop, API
+tests/        43 tests: isolation, SQL injection, pricing, agent loop, API
 evals/        cases.json + run_evals.py (repeated runs, pass rates, chart)
 ```
 
@@ -63,7 +63,7 @@ These keys are dev-only. Try the same question with different keys: "Amul butter
 ## Test and evaluate
 
 ```bash
-pytest                                              # 40 tests, no API key needed
+pytest                                              # 43 tests, no API key needed
 python evals/run_evals.py --llm anthropic --repeats 5   # real model, costs API credits
 python evals/run_evals.py --llm offline --repeats 2     # harness check only
 ```
@@ -80,6 +80,11 @@ All numbers below come from a real model (`--llm gemini`, free tier). Offline nu
 |---|---|---|---|
 | Baseline (original 14 cases) | gemini-3.5-flash-lite | 14 x 2 | 28/28 = 100% |
 | Hard set, before any fixes | gemini-3.5-flash-lite | 15 x 3 | 41/45 = 91% |
+| **Final: full set after fixes (14 original + 15 hard)** | gemini-3.5-flash-lite | 29 x 3 | **87/87 = 100%**, 0 API errors |
+
+**Final run.** After the two fixes below, the full set passed 87/87 with 0 API errors (`evals/results/final_gemini/`, local only). Per case: 29 of 29 cases at 3/3. Read this carefully: it is a small sample (3 repeats), one model, and the suite is now saturated, so it can no longer show improvement. It is a regression check, not proof of quality. The next step is harder cases (multi-turn, more injection variants), not more repeats.
+
+**API errors are not agent failures.** An earlier full run scored 77% only because the internet dropped and 20 requests failed with a DNS error (`getaddrinfo failed`); none of those runs reached the model. The Gemini client now retries connection errors, timeouts and rate limits with growing waits (5, 10, 20, 40, 60, 60 s). If it still cannot get an answer it raises `LLMError`, and the eval harness counts that run as an API error, reports it separately, and leaves it out of the pass rate. Offline tests cover the retry.
 
 **The baseline was too easy.** A perfect score on 28 runs with keyword-only checks says little: every case had a clear answer, the product names matched exactly, and the checks accepted any answer that contained the right word. So I added 15 harder cases (tag `hard` in `evals/cases.json`): typos, Hinglish and Devanagari Hindi, vague product names, quantities just below and exactly at the bulk minimum, multi-item totals, requests for exact stock, price negotiation, order and payment requests, injection hidden in a product question, asking about another shop, a very long message, and empty or whitespace-only input.
 

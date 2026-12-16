@@ -13,6 +13,13 @@ import time
 from .config import GEMINI_MODEL, MODEL
 
 
+class LLMError(RuntimeError):
+    """The model API could not be reached or refused the request (network, timeout, rate limit, HTTP error).
+
+    This is not a wrong answer from the agent. The eval harness counts it separately.
+    """
+
+
 class AnthropicLLM:
     """Real model. Needs ANTHROPIC_API_KEY in the environment (or a .env file)."""
 
@@ -50,7 +57,7 @@ class GeminiLLM:
     URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
     def __init__(self, model: str = GEMINI_MODEL, max_tokens: int = 2048, api_key: str | None = None,
-                 http=None, sleep=time.sleep, retries: int = 4):
+                 http=None, sleep=time.sleep, retries: int = 6):
         key = api_key or os.getenv("GEMINI_API_KEY")
         if not key:
             raise RuntimeError("GEMINI_API_KEY is not set")
@@ -101,15 +108,24 @@ class GeminiLLM:
         return out
 
     def _post(self, body):
+        import httpx
+
+        last = "no attempt made"
         for attempt in range(self.retries + 1):
-            resp = self.http.post(self.URL.format(model=self.model), json=body,
-                                  headers={"x-goog-api-key": self.key})
-            if resp.status_code in (429, 500, 503) and attempt < self.retries:
-                self.sleep(min(2 ** attempt * 5, 60))  # free tier is rate limited: wait and retry
-                continue
-            if resp.status_code != 200:
-                raise RuntimeError(f"Gemini API error {resp.status_code}: {resp.text[:300]}")
-            return resp.json()
+            try:
+                resp = self.http.post(self.URL.format(model=self.model), json=body,
+                                      headers={"x-goog-api-key": self.key})
+            except httpx.TransportError as exc:  # DNS failure, refused connection, timeout, dropped link
+                last = f"network error: {type(exc).__name__}: {str(exc)[:150]}"
+            else:
+                if resp.status_code == 200:
+                    return resp.json()
+                last = f"Gemini API error {resp.status_code}: {resp.text[:300]}"
+                if resp.status_code not in (429, 500, 503):
+                    raise LLMError(last)  # a bad request will not get better by retrying
+            if attempt < self.retries:
+                self.sleep(min(2 ** attempt * 5, 60))  # backoff: 5, 10, 20, 40, 60, 60 seconds
+        raise LLMError(f"{last} (gave up after {self.retries + 1} attempts)")
 
     def complete(self, system, messages, tools):
         data = self._post({

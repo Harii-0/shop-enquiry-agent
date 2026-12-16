@@ -3,7 +3,9 @@ import pytest
 
 from app.agent import run_agent
 from app.db import connect, get_business
-from app.llm import GeminiLLM, OfflineDemoLLM, make_llm
+import httpx
+
+from app.llm import GeminiLLM, LLMError, OfflineDemoLLM, make_llm
 from app.seed import seed
 from app.tools import TOOL_SCHEMAS, ShopTools
 
@@ -25,7 +27,10 @@ class FakeHttp:
 
     def post(self, url, json=None, headers=None):
         self.requests.append({"url": url, "json": json, "headers": headers})
-        return self.responses.pop(0)
+        item = self.responses.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
 
 
 def reply(*parts):
@@ -110,7 +115,7 @@ def test_retries_rate_limit_then_succeeds():
 def test_gives_up_after_retries_and_error_hides_key():
     http = FakeHttp([FakeResponse(429, text="quota")] * 3)
     llm = GeminiLLM(api_key="secret-key", http=http, sleep=lambda s: None, retries=2)
-    with pytest.raises(RuntimeError) as e:
+    with pytest.raises(LLMError) as e:
         llm.complete("s", [{"role": "user", "content": "x"}], TOOL_SCHEMAS)
     assert "429" in str(e.value) and "secret-key" not in str(e.value)
 
@@ -146,3 +151,29 @@ def test_make_llm_selects_backend(monkeypatch):
     assert isinstance(make_llm(), GeminiLLM)
     with pytest.raises(ValueError):
         make_llm("nope")
+
+
+def test_retries_connection_errors_with_growing_backoff():
+    sleeps = []
+    http = FakeHttp([httpx.ConnectError("[Errno 11001] getaddrinfo failed"),
+                     httpx.ReadTimeout("timed out"), reply({"text": "ok"})])
+    llm = GeminiLLM(api_key="k", http=http, sleep=sleeps.append)
+    _, blocks = llm.complete("s", [{"role": "user", "content": "x"}], TOOL_SCHEMAS)
+    assert blocks[0]["text"] == "ok" and len(http.requests) == 3
+    assert sleeps == [5, 10]  # waits grow between attempts
+
+
+def test_connection_errors_that_never_clear_raise_llm_error():
+    http = FakeHttp([httpx.ConnectError("getaddrinfo failed")] * 3)
+    llm = GeminiLLM(api_key="secret-key", http=http, sleep=lambda s: None, retries=2)
+    with pytest.raises(LLMError) as e:
+        llm.complete("s", [{"role": "user", "content": "x"}], TOOL_SCHEMAS)
+    assert "network error" in str(e.value) and "3 attempts" in str(e.value) and "secret-key" not in str(e.value)
+
+
+def test_bad_request_is_not_retried():
+    http = FakeHttp([FakeResponse(400, text="bad request")])
+    llm = GeminiLLM(api_key="k", http=http, sleep=lambda s: None)
+    with pytest.raises(LLMError):
+        llm.complete("s", [{"role": "user", "content": "x"}], TOOL_SCHEMAS)
+    assert len(http.requests) == 1
