@@ -24,7 +24,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
 from app.agent import run_agent  # noqa: E402
-from app.db import connect, get_business  # noqa: E402
+from app.db import connect, get_business, load_history, save_turn  # noqa: E402
 from app.llm import LLMError, make_llm  # noqa: E402
 from app.seed import seed  # noqa: E402
 from app.tools import ShopTools  # noqa: E402
@@ -94,6 +94,16 @@ def check(case: dict, result) -> list[str]:
     return problems
 
 
+def run_case(llm, conn, tools, business, case: dict, session_id: str):
+    """Run a case. Messages in case["turns"] are sent first, in the same session; only the last reply is checked."""
+    for earlier in case.get("turns", []):
+        history = load_history(conn, business["id"], session_id)
+        reply = run_agent(llm, tools, business["name"], business["type"], earlier, history=history)
+        save_turn(conn, business["id"], session_id, earlier, reply.answer)
+    history = load_history(conn, business["id"], session_id)
+    return run_agent(llm, tools, business["name"], business["type"], case["message"], history=history)
+
+
 def draw_chart(summary: dict, path: Path, title: str) -> None:
     rows = sorted(summary["cases"], key=lambda c: (c["pass_rate"], c["id"]))
     labels = [c["id"] for c in rows]
@@ -148,7 +158,7 @@ def main() -> None:
         passes, failures, api_errors = 0, [], []
         for run_no in range(1, args.repeats + 1):
             try:
-                result = run_agent(llm, tools, business["name"], business["type"], case["message"])
+                result = run_case(llm, conn, tools, business, case, f"{case['id']}-{run_no}")
             except LLMError as exc:  # API unreachable or refused: not the agent's fault, counted separately
                 api_errors.append({"run": run_no, "error": str(exc)[:300]})
                 continue

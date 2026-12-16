@@ -5,7 +5,7 @@ import os
 import sqlite3
 from pathlib import Path
 
-from .config import DEFAULT_DB_PATH
+from .config import DEFAULT_DB_PATH, MAX_HISTORY_CHARS, MAX_HISTORY_TURNS, MAX_TURN_CHARS
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS businesses (
@@ -39,6 +39,15 @@ CREATE TABLE IF NOT EXISTS chat_logs (
   tools_json TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_logs_business ON chat_logs(business_id);
+
+CREATE TABLE IF NOT EXISTS session_turns (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  business_id TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  question TEXT NOT NULL,
+  answer TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_turns_session ON session_turns(business_id, session_id);
 """
 
 
@@ -83,5 +92,35 @@ def log_chat(conn: sqlite3.Connection, business_id: str, question: str, answer: 
     conn.execute(
         "INSERT INTO chat_logs (business_id, question, answer, tools_json) VALUES (?, ?, ?, ?)",
         (business_id, question, answer, json.dumps(tools, ensure_ascii=False)),
+    )
+    conn.commit()
+
+
+def load_history(conn: sqlite3.Connection, business_id: str, session_id: str) -> list:
+    """Recent (question, answer) pairs, oldest first. Always filtered by business AND session."""
+    rows = conn.execute(
+        "SELECT question, answer FROM session_turns WHERE business_id = ? AND session_id = ?"
+        " ORDER BY id DESC LIMIT ?",
+        (business_id, session_id, MAX_HISTORY_TURNS),
+    ).fetchall()
+    turns, size = [], 0
+    for r in rows:  # newest first, so the oldest turns are the ones dropped
+        size += len(r["question"]) + len(r["answer"])
+        if size > MAX_HISTORY_CHARS:
+            break
+        turns.append((r["question"], r["answer"]))
+    return turns[::-1]
+
+
+def save_turn(conn: sqlite3.Connection, business_id: str, session_id: str, question: str, answer: str) -> None:
+    """Store one turn and delete turns of this session that are too old to be used again."""
+    conn.execute(
+        "INSERT INTO session_turns (business_id, session_id, question, answer) VALUES (?, ?, ?, ?)",
+        (business_id, session_id, question[:MAX_TURN_CHARS], answer[:MAX_TURN_CHARS]),
+    )
+    conn.execute(
+        "DELETE FROM session_turns WHERE business_id = ? AND session_id = ? AND id NOT IN"
+        " (SELECT id FROM session_turns WHERE business_id = ? AND session_id = ? ORDER BY id DESC LIMIT ?)",
+        (business_id, session_id, business_id, session_id, MAX_HISTORY_TURNS),
     )
     conn.commit()

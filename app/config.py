@@ -23,3 +23,9 @@ MAX_AGENT_STEPS = 5
 MAX_TOOL_QUERY_CHARS = 80
 MAX_SEARCH_RESULTS = 5
 MAX_QUANTITY = 10_000
+
+# Multi-turn history, per (business_id, session_id).
+MAX_HISTORY_TURNS = 4        # one turn = a customer message and the reply
+MAX_HISTORY_CHARS = 2000     # all history sent to the model; oldest turns are dropped first
+MAX_TURN_CHARS = 600         # each stored message or reply is cut to this
+MAX_SESSION_ID_CHARS = 64
